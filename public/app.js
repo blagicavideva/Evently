@@ -6,12 +6,81 @@ const emptyEl = document.querySelector('#empty');
 const plannerForm = document.querySelector('#planner-form');
 const plannerStatus = document.querySelector('#planner-status');
 const suggestionsEl = document.querySelector('#suggestions');
+const namedPipeForm = document.querySelector('#named-pipe-form');
+const namedPipeStatus = document.querySelector('#pipe-status');
+const namedPipeResults = document.querySelector('#pipe-results');
 const nf = new Intl.NumberFormat('sl-SI');
+const percentFormat = new Intl.NumberFormat('sl-SI', { maximumFractionDigits: 1 });
 let dataset;
 let chart;
 let activeRows = [];
 let activeMeasure;
 let activeYear;
+
+namedPipeForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = document.querySelector('#pipe-submit');
+  const form = new FormData(namedPipeForm);
+  button.disabled = true;
+  namedPipeStatus.textContent = 'Pošiljam zahtevek strežniškemu procesu …';
+  namedPipeStatus.classList.remove('status-warning');
+
+  try {
+    const response = await fetch('/api/named-pipe-analysis', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        year: form.get('year'),
+        measureIndex: Number(form.get('measureIndex')),
+        scope: form.get('scope'),
+      }),
+      cache: 'no-store',
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `Napaka ${response.status}`);
+    renderNamedPipeResult(result);
+    namedPipeStatus.textContent = `Odgovor prejet prek poimenovane cevi · ${new Date(result.calculatedAt).toLocaleTimeString('sl-SI', { hour: '2-digit', minute: '2-digit' })}`;
+  } catch (error) {
+    namedPipeResults.replaceChildren();
+    namedPipeResults.hidden = true;
+    namedPipeStatus.textContent = `${error.message} Zahtevek lahko poskusite znova.`;
+    namedPipeStatus.classList.add('status-warning');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function renderNamedPipeResult(result) {
+  const heading = document.createElement('h3');
+  heading.textContent = `Največje vrednosti: ${result.measure.toLocaleLowerCase('sl-SI')} · ${result.year}`;
+  const summary = document.createElement('p');
+  summary.className = 'pipe-summary';
+  summary.textContent = `Skupaj ${nf.format(result.total)} · ${result.categoryCount} kategorij${result.previousYear ? ` · primerjava z letom ${result.previousYear}` : ' · prikazan delež zvrsti v izbranem letu'}`;
+  const list = document.createElement('ol');
+  list.className = 'pipe-category-list';
+
+  for (const category of result.topCategories) {
+    const item = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = category.type;
+    const current = document.createElement('span');
+    current.textContent = `${nf.format(category.value)} ${result.measure.toLocaleLowerCase('sl-SI')}`;
+    item.append(name, current);
+
+    const comparison = document.createElement('small');
+    if (category.previousValue === null) comparison.textContent = `Delež: ${percentFormat.format(category.sharePercent)} %${result.previousYear ? ' · prejšnje leto: ni podatka' : ''}`;
+    else {
+      const sign = category.change > 0 ? '+' : '';
+      const percent = category.changePercent === null ? '' : ` (${sign}${nf.format(category.changePercent)} %)`;
+      comparison.textContent = `${result.previousYear}: ${nf.format(category.previousValue)} · sprememba ${sign}${nf.format(category.change)}${percent} · delež ${percentFormat.format(category.sharePercent)} %`;
+    }
+    item.append(comparison);
+    list.append(item);
+  }
+
+  namedPipeResults.replaceChildren(heading, summary, list);
+  namedPipeResults.hidden = false;
+}
 
 const localDate = new Date();
 const dateInput = document.querySelector('#event-date');
@@ -204,6 +273,21 @@ async function load() {
     if (!datasetResponse.ok) throw new Error(data.error || `Napaka ${datasetResponse.status}`);
     if (!measuresResponse.ok) throw new Error(measuresData.error || `Napaka ${measuresResponse.status}`);
     dataset = data;
+    const pipeYearSelect = document.querySelector('#pipe-year');
+    pipeYearSelect.replaceChildren(...dataset.years.map(year => {
+      const option = document.createElement('option');
+      option.value = year;
+      option.textContent = year;
+      return option;
+    }));
+    pipeYearSelect.value = dataset.years.at(-1);
+    const pipeMeasureSelect = document.querySelector('#pipe-measure');
+    pipeMeasureSelect.replaceChildren(...measuresData.measures.map((measure, index) => {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = measure;
+      return option;
+    }));
     measureSelect.replaceChildren(...measuresData.measures.map((measure, index) => {
       const option = document.createElement('option');
       option.value = String(index);

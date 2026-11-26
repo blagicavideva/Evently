@@ -2,7 +2,9 @@ const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 function loadLocalEnv() {
   const envPath = path.resolve(__dirname, '..', '.env');
@@ -37,7 +39,36 @@ const PX_URL = 'https://pxweb.stat.si/SiStatData/Resources/PX/Databases/Data/108
 const OPSI_URL = 'https://podatki.gov.si/dataset/surs1080712s';
 const PX_FILE = path.join(ROOT, 'data', 'prireditve_obiskovalci.px');
 const PUBLIC_DIR = path.join(ROOT, 'public');
+const PIPE_PATH = process.env.EVENTLY_PIPE_PATH || (process.platform === 'win32'
+  ? '\\\\.\\pipe\\evently-concert-analysis'
+  : path.join(require('node:os').tmpdir(), 'evently-concert-analysis.sock'));
 let grpcClient;
+let grpcServer;
+let namedPipeProcess;
+let namedPipeRestartTimer;
+let shuttingDown = false;
+
+function startNamedPipeProcess() {
+  if (shuttingDown || (namedPipeProcess && namedPipeProcess.exitCode === null)) return;
+  namedPipeProcess = spawn(process.execPath, [path.join(__dirname, 'named_pipe_server.js')], {
+    cwd: ROOT,
+    env: { ...process.env, EVENTLY_PIPE_PATH: PIPE_PATH },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  namedPipeProcess.stdout.setEncoding('utf8').on('data', text => process.stdout.write(`[pipe] ${text}`));
+  namedPipeProcess.stderr.setEncoding('utf8').on('data', text => process.stderr.write(`[pipe] ${text}`));
+  namedPipeProcess.on('error', error => console.error(`Named Pipes proces se ni zagnal: ${error.message}`));
+  namedPipeProcess.on('exit', (code, signal) => {
+    if (shuttingDown) return;
+    console.error(`Named Pipes proces se je ustavil (${signal || code}); poskus ponovnega zagona čez 1 s.`);
+    namedPipeProcess = null;
+    namedPipeRestartTimer = setTimeout(startNamedPipeProcess, 1000);
+    namedPipeRestartTimer.unref();
+  });
+}
+
+startNamedPipeProcess();
 
 function readPxValues(text, variable) {
   const escaped = variable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -138,6 +169,23 @@ const server = http.createServer(async (request, response) => {
       const status = error.statusCode || 400;
       response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ error: error.message }));
+    }
+    return;
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/named-pipe-analysis') {
+    try {
+      const query = await readJsonBody(request);
+      const dataset = await grpcUnary('getDataset', {});
+      const result = await sendNamedPipeRequest({ dataset, query });
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(result));
+    } catch (error) {
+      const status = error.statusCode || (error.code === 'UNAVAILABLE' ? 503 : 400);
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ error: error.statusCode === 503
+        ? 'Analiza je trenutno nedosegljiva. Poskusite znova čez nekaj sekund.'
+        : error.message }));
     }
     return;
   }
@@ -248,6 +296,59 @@ function grpcUnary(method, payload) {
   return new Promise((resolve, reject) => grpcClient[method](payload, (error, result) => error ? reject(error) : resolve(result)));
 }
 
+function sendNamedPipeRequest(payload) {
+  const delays = [0, 250, 650, 1200];
+  let attempt = 0;
+
+  function connectOnce() {
+    return new Promise((resolve, reject) => {
+      const socket = net.createConnection(PIPE_PATH);
+      let buffer = '';
+      let settled = false;
+      const finish = (error, result) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        error ? reject(error) : resolve(result);
+      };
+      socket.setTimeout(10000, () => finish(Object.assign(new Error('Odziv poimenovane cevi je potekel.'), { statusCode: 503 })));
+      socket.on('connect', () => socket.write(`${JSON.stringify(payload)}\n`));
+      socket.on('data', chunk => {
+        buffer += chunk;
+        if (Buffer.byteLength(buffer, 'utf8') > 2 * 1024 * 1024) {
+          finish(Object.assign(new Error('Odgovor poimenovane cevi je prevelik.'), { statusCode: 503 }));
+          return;
+        }
+        const newline = buffer.indexOf('\n');
+        if (newline < 0) return;
+        try {
+          const message = JSON.parse(buffer.slice(0, newline));
+          if (message.error) finish(Object.assign(new Error(message.error), { statusCode: 400 }));
+          else if (!message.result) finish(Object.assign(new Error('Named Pipes strežnik je vrnil prazen odgovor.'), { statusCode: 503 }));
+          else finish(null, message.result);
+        } catch (error) {
+          finish(Object.assign(new Error(`Odgovor poimenovane cevi ni veljaven JSON: ${error.message}`), { statusCode: 503 }));
+        }
+      });
+      socket.on('error', error => finish(error));
+      socket.on('end', () => {
+        if (!settled) finish(Object.assign(new Error('Named Pipes strežnik je zaprl povezavo brez odgovora.'), { statusCode: 503 }));
+      });
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    function attemptConnection() {
+      attempt += 1;
+      connectOnce().then(resolve, error => {
+        if (attempt < delays.length) setTimeout(attemptConnection, delays[attempt]);
+        else reject(Object.assign(error, { statusCode: 503 }));
+      });
+    }
+    attemptConnection();
+  });
+}
+
 function chartRequest(url) {
   return { measureIndex: Number(url.searchParams.get('measureIndex') || 0), scope: url.searchParams.get('scope') || 'music' };
 }
@@ -274,10 +375,24 @@ function fromGrpcDataset(data) {
   };
 }
 
-startGrpc(loadDataset).then(({ client }) => {
+startGrpc(loadDataset).then(({ server: service, client }) => {
+  grpcServer = service;
   grpcClient = client;
-  server.listen(PORT, () => console.log(`Evently: http://localhost:${PORT} · gRPC posluša na 127.0.0.1:50051`));
+  server.listen(PORT, () => console.log(`Evently: http://localhost:${PORT} · gRPC posluša na 127.0.0.1:50051 · Named Pipes: ${PIPE_PATH}`));
 }).catch(error => {
   console.error(`Zagon gRPC strežnika ni uspel: ${error.message}`);
   process.exitCode = 1;
 });
+
+function shutdown(code) {
+  shuttingDown = true;
+  if (namedPipeRestartTimer) clearTimeout(namedPipeRestartTimer);
+  if (namedPipeProcess && namedPipeProcess.exitCode === null) namedPipeProcess.kill();
+  grpcClient?.close();
+  grpcServer?.tryShutdown(() => {});
+  server.close(() => process.exit(code));
+  setTimeout(() => process.exit(code), 2000).unref();
+}
+
+process.once('SIGINT', () => shutdown(130));
+process.once('SIGTERM', () => shutdown(0));

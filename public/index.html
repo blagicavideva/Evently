@@ -92,6 +92,34 @@
       <p class="method-note">Podatki zajemajo ustanove z odrsko dejavnostjo v Sloveniji. Vsota glasbenih zvrsti je prikazana ločeno od skupnega seštevka, zato se številke ne podvajajo.</p>
     </section>
 
+    <section class="pipe-analysis" aria-labelledby="pipe-title">
+      <div class="pipe-copy">
+        <p class="eyebrow muted">MEDPROCESNA KOMUNIKACIJA <span class="eyebrow-separator">/</span> NAMED PIPES</p>
+        <h2 id="pipe-title">Primerjaj glasbene zvrsti</h2>
+        <p>Evently pošlje izbrane PC-Axis podatke ločenemu strežniškemu procesu prek poimenovane cevi. Ta izračuna skupno vrednost, razvrsti pet največjih zvrsti in pokaže njihov delež; primerja jih tudi s prejšnjim letom, če je na voljo.</p>
+      </div>
+      <form id="named-pipe-form" class="pipe-form">
+        <div>
+          <label for="pipe-year">Leto</label>
+          <select id="pipe-year" name="year" required></select>
+        </div>
+        <div>
+          <label for="pipe-measure">Meritev</label>
+          <select id="pipe-measure" name="measureIndex" required></select>
+        </div>
+        <div>
+          <label for="pipe-scope">Obseg</label>
+          <select id="pipe-scope" name="scope">
+            <option value="music">Glasbene zvrsti</option>
+            <option value="all">Vse vrste prireditev</option>
+          </select>
+        </div>
+        <button id="pipe-submit" type="submit">Izračunaj prek cevi <span aria-hidden="true">→</span></button>
+        <p class="pipe-status" id="pipe-status" role="status" aria-live="polite">Analiza se izvede na zahtevo.</p>
+      </form>
+      <div id="pipe-results" class="pipe-results" aria-live="polite" hidden></div>
+    </section>
+
     <footer class="footer">
       <div><span class="footer-label">VIR PODATKOV</span><a id="source-link" href="https://podatki.gov.si/dataset/surs1080712s" target="_blank" rel="noreferrer">Statistični urad Republike Slovenije · OPSI ↗</a></div>
       <div class="footer-right"><span id="updated">Posodobljeno ob nalaganju strani</span><span>Licenca CC BY 4.0</span></div>

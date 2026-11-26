@@ -113,3 +113,31 @@ npm run open-data
 
 Odpri `http://localhost:3000`. Spletni strežnik posluša na vratih 3000, gRPC
 strežnik pa lokalno na `127.0.0.1:50051`.
+
+## Naloga 6 – Poimenovane cevi (Named Pipes)
+
+Spletna aplikacija pri analizi pošlje izbrano leto, meritev, obseg in PC-Axis
+podatke ločenemu Node.js procesu prek poimenovane cevi. Strežniški proces
+izračuna skupno vrednost, pet največjih kategorij in njihove deleže, če je
+prejšnje leto v naboru, pa tudi spremembo glede nanj. Nato vrne strukturiran
+JSON. Rezultat se prikaže v razdelku
+»Primerjaj glasbene zvrsti«.
+
+Zaženite aplikacijo kot običajno:
+
+```powershell
+npm install
+npm run open-data
+```
+
+Strežnik aplikacije samodejno zažene ločen proces `src/named_pipe_server.js`;
+v konzoli se izpiše, da posluša na poimenovani cevi. V brskalniku odprite
+`http://localhost:3000`, izberite leto, meritev in obseg ter kliknite
+»Izračunaj prek cevi«. Na Windows se uporablja cev
+`\\.\pipe\evently-concert-analysis`; na drugih sistemih Unixova vtičnica v
+začasni mapi.
+
+Če proces ob zahtevi še ni pripravljen, odjemalec nekajkrat ponovi povezavo.
+Če storitev še vedno ni dosegljiva, aplikacija pokaže obvestilo in omogoča
+ponovni poskus; graf in ostali deli strani ostanejo uporabni. Če se spremljevalni
+proces nepričakovano ustavi, ga strežnik aplikacije poskusi znova zagnati.
